@@ -1,9 +1,6 @@
 package mods.chat_manager;
 
-import brain.assetRepository.AssetLoadingComponent;
-import brain.assetRepository.SwfAsset;
-import facade.DBFacade;
-import gameMasterDictionary.GMChest;
+import mods.api.Context;
 import openfl.display.Bitmap;
 import openfl.display.BitmapData;
 import openfl.display.DisplayObject;
@@ -48,17 +45,17 @@ class Quick extends Sprite {
 		]
 	];
 
-	var game:DBFacade;
+	var ctx:Context;
 	var send:String->Void;
 	var pages:Array<Sprite> = [];
 	var page:Int = 0;
 	var pageLabel:openfl.text.TextField;
-	var loader:Null<AssetLoadingComponent>;
+	var loaded:Bool = false;
 	var icons:Array<BitmapData> = [];
 
-	public function new(game:DBFacade, width:Float, send:String->Void) {
+	public function new(ctx:Context, width:Float, send:String->Void) {
 		super();
-		this.game = game;
+		this.ctx = ctx;
 		this.send = send;
 		visible = false;
 		var w = (width - (PER - 1) * GAP) / PER;
@@ -105,7 +102,7 @@ class Quick extends Sprite {
 
 	public function toggle():Void {
 		visible = !visible;
-		if (visible && loader == null)
+		if (visible && !loaded)
 			loadIcons(pages[0]);
 	}
 
@@ -152,41 +149,22 @@ class Quick extends Sprite {
 	// --- The game's icons ----------------------------------------------------------------------------
 
 	function loadIcons(into:Sprite):Void {
-		loader = new AssetLoadingComponent(game);
+		loaded = true;
 		art(ITEMS_SWF, "db_items_gems_small", into, "GEM");
+		art(ITEMS_SWF, "db_items_chests_legendary", into, "CHEST");
 		art(DOOBERS_SWF, "doober_currency_coin", into, "COIN");
-		var chest = legendaryChest();
-		if (chest != null)
-			art(chest.IconSwf, chest.IconName, into, "CHEST");
 		cup(into);
 	}
 
-	function art(file:String, symbol:String, into:Sprite, label:String):Void {
-		if (file == null || file == "" || symbol == null || symbol == "")
-			return;
-		loader.getSwfAsset(DBFacade.buildFullDownloadPath(file), function(asset:SwfAsset) {
-			var type:Dynamic = asset.getClass(symbol);
+	/** One of the game's icons, through the api: without it, the button keeps its words alone. */
+	function art(file:String, symbol:String, into:Sprite, label:String):Void
+		ctx.art(file, symbol, function(clip:Null<MovieClip>) {
 			var button = into.getChildByName(label);
-			if (type == null || button == null || loader == null)
+			if (clip == null || button == null || !loaded)
 				return;
-			var clip:MovieClip = cast ASCompat.createInstance(type, []);
 			clip.stop();
 			place(clip, cast button);
 		});
-	}
-
-	/** The legendary chest from the game's chest table. */
-	function legendaryChest():Null<GMChest> {
-		var chests = game.gameMaster == null ? null : game.gameMaster.chestsById;
-		if (chests == null)
-			return null;
-		for (key in chests.keysToArray()) {
-			var chest = Std.downcast(chests.itemFor(key), GMChest);
-			if (chest != null && chest.Rarity != null && chest.Rarity.toUpperCase().indexOf("LEGEND") >= 0)
-				return chest;
-		}
-		return null;
-	}
 
 	/** A small gold cup, drawn (the game has no trophy icon of its own outside the world map). */
 	function cup(into:Sprite):Void {
@@ -244,9 +222,7 @@ class Quick extends Sprite {
 	}
 
 	public function destroy():Void {
-		if (loader != null)
-			loader.destroy();
-		loader = null;
+		loaded = false;
 		for (b in icons)
 			b.dispose();
 		icons = [];

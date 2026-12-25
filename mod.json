@@ -2,9 +2,9 @@
   "id": "chat_manager",
   "name": "Chat Manager",
   "description": "A movable chat with each player's picture, search, copy, mute and quick emotes. Keeps what you typed.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "RB7",
-  "api": "1.7.1",
+  "api": "1.8",
   "entry": "Main",
   "uses": ["extends"],
   "drh": "21"

@@ -1,7 +1,6 @@
 package mods.chat_manager;
 
 import facade.DBFacade;
-import haxe.Json;
 import haxe.Timer;
 import mods.api.Context;
 import openfl.display.Sprite;
@@ -37,6 +36,8 @@ class Board {
 	static inline final CLEAR_MS = 3000;
 	/** The game's own limit for one message. */
 	static inline final MAX_CHARS = 169;
+	/** The game's menu layers of Ultimate Rampage's floor rewards and of the end of a dungeon. */
+	static final ENDS:Array<String> = ["INFINITE_REWARD_REPORT_POPUP", "DISTRIBUTED_DUNGEON_SUMMARY"];
 	static inline final HINT = "Enter to chat, M to hide, drag here to move";
 
 	public static inline final GOLD = 0xFFD24A;
@@ -82,7 +83,7 @@ class Board {
 	var dragX:Float = 0;
 	var dragY:Float = 0;
 	var keys:Null<Stage>;
-	var swallowUp:Int = -1;
+	var held:Int = -1;
 	/** The hint's way back. */
 	var hintTimer:Null<Timer>;
 
@@ -104,7 +105,7 @@ class Board {
 		inputRow();
 		typers = text("", M + 6, LOG_Y + LOG_H + 2, WIDTH - 2 * M, 10, GOLD);
 		root.addChild(typers);
-		quick = new Quick(game, WIDTH - 2 * M, send);
+		quick = new Quick(ctx, WIDTH - 2 * M, send);
 		quick.x = M;
 		quick.y = INPUT_Y - Quick.panelHeight() - 6;
 		root.addChild(quick);
@@ -508,44 +509,58 @@ class Board {
 	/**
 	 * Before the game sees them, only while typing in the chat (the api's key event is silent then): Enter
 	 * sends (or closes the chat when nothing is typed), Esc closes it; neither reaches the game, which acts
-	 * on them early (Esc would open its exit menu). Every other key goes on untouched.
+	 * on them early (Esc would open its exit menu). Every other key goes on untouched. A held key repeats:
+	 * once it was the chat's, it does nothing more until it is let go.
 	 */
 	function guard(e:KeyboardEvent):Void {
 		if (e.type == KeyboardEvent.KEY_UP) {
-			if (e.keyCode == swallowUp) {
-				swallowUp = -1;
-				e.stopImmediatePropagation();
-			}
+			// Never stopped: the game's mod host must see each release, or it takes the key for held.
+			if (e.keyCode == held)
+				held = -1;
+			return;
+		}
+		if (e.keyCode == held) {
+			e.stopImmediatePropagation();
 			return;
 		}
 		if (e.keyCode != 13 && e.keyCode != 27)
 			return;
 		var focus = keys == null ? null : keys.focus;
-		if (focus == input) {
-			swallow(e);
-			if (e.keyCode == 13)
-				enter();
-			else
-				close();
-		} else if (focus == search) {
-			swallow(e);
-			leave();
-		}
-	}
-
-	/** Enter may open the chat (Main asks, from the api's key event): not over one of the game's menus. */
-	public function mayOpen():Bool {
-		return on && !menuOpen();
-	}
-
-	function swallow(e:KeyboardEvent):Void {
-		swallowUp = e.keyCode;
+		if (focus != input && focus != search)
+			return;
+		held = e.keyCode;
 		e.stopImmediatePropagation();
+		if (focus == search)
+			leave();
+		else if (e.keyCode == 13)
+			enter();
+		else
+			close();
 	}
 
-	function menuOpen():Bool {
+	/**
+	 * Enter while the keyboard is not in the chat (Main asks, from the api's key event): true when it is the
+	 * chat's. It opens the chat to write, but for the game's menus. On the screens at the end of a floor and
+	 * of a dungeon, when the party talks, an open chat keeps Enter from the Next button, whatever pop-up is
+	 * there, and sends what is in its box.
+	 */
+	public function takesEnter():Bool {
 		var menus = game.menuNavigationController;
-		return menus != null && menus.layerDepth > 0;
+		var free = menus == null || menus.layerDepth == 0;
+		var end = !free && ENDS.indexOf(menus.getTopUILayer()) >= 0;
+		if (!free && !end && shown) {
+			var layers = menus.getAllCurrentLayers();
+			for (name in ENDS)
+				end = end || layers.indexOf(name) >= 0;
+		}
+		if (!on || !free && !end)
+			return false;
+		held = 13;
+		if (end && shown && StringTools.trim(input.text) != "")
+			enter();
+		else
+			focus();
+		return true;
 	}
 
 	/** Enter in the box: sends what is typed, or closes the chat when nothing is. */
@@ -582,6 +597,14 @@ class Board {
 			leave();
 		display();
 		tray.visible = on;
+	}
+
+	/** The game's CHAT button: shows the chat to write, or hides it. */
+	public function toggleToWrite():Void {
+		if (shown)
+			close();
+		else
+			focus();
 	}
 
 	public function toggle():Void {
@@ -701,46 +724,38 @@ class Board {
 		tray.follow(root.x, root.y);
 	}
 
-	function file():String {
-		return ctx.data + "/chat.json";
-	}
-
 	/** Default: on the left, a little above the middle. */
 	function load():Void {
 		root.x = 10;
 		root.y = Math.max(0, ctx.viewHeight * 0.3);
-		try {
-			if (!sys.FileSystem.exists(file()))
-				return;
-			var read:Dynamic = Json.parse(sys.io.File.getContent(file()));
+		// The player can edit the file: only what is of the right kind is taken.
+		var read:Dynamic = ctx.load("chat");
+		if (read == null)
+			return;
+		if (Std.isOfType(read.x, Float) && Std.isOfType(read.y, Float))
 			place(read.x, read.y);
-			shown = read.shown != false;
-			if (read.tx != null) {
-				tray.movedX = read.tx;
-				tray.movedY = read.ty;
-			}
-			var names:Array<String> = read.muted;
-			if (names != null)
-				for (n in names)
+		shown = read.shown != false;
+		if (Std.isOfType(read.tx, Float) && Std.isOfType(read.ty, Float)) {
+			tray.movedX = read.tx;
+			tray.movedY = read.ty;
+		}
+		if (Std.isOfType(read.muted, Array)) {
+			var names:Array<Dynamic> = read.muted;
+			for (n in names)
+				if (Std.isOfType(n, String))
 					muted.set(n, true);
-		} catch (e:Dynamic) {
-			ctx.log("chat.json unreadable: " + e);
 		}
 	}
 
 	function save():Void {
-		try {
-			sys.io.File.saveContent(file(), Json.stringify({
-				x: Math.round(root.x),
-				y: Math.round(root.y),
-				shown: shown,
-				tx: tray.movedX == null ? null : Math.round(tray.movedX),
-				ty: tray.movedY == null ? null : Math.round(tray.movedY),
-				muted: [for (n in muted.keys()) n]
-			}));
-		} catch (e:Dynamic) {
-			ctx.log("could not save the chat: " + e);
-		}
+		ctx.save("chat", {
+			x: Math.round(root.x),
+			y: Math.round(root.y),
+			shown: shown,
+			tx: tray.movedX == null ? null : Math.round(tray.movedX),
+			ty: tray.movedY == null ? null : Math.round(tray.movedY),
+			muted: [for (n in muted.keys()) n]
+		});
 	}
 
 	// --- Who is typing -------------------------------------------------------------------------------
